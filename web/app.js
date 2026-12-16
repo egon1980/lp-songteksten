@@ -30,6 +30,13 @@ async function mb(path){
   return r.json();
 }
 const coverUrl = (id, size = 250) => `https://coverartarchive.org/release/${id}/front-${size}`;
+const rgUrl = (rg, size = 250) => `https://coverartarchive.org/release-group/${rg}/front-${size}`;
+// Geen hoes voor deze persing? Dan de algemene albumhoes, en anders het app-icoon.
+window.artErr = img => {
+  const rg = img.dataset.rg;
+  if (rg) { img.dataset.rg = ''; img.src = rgUrl(rg, img.dataset.size || 250); }
+  else { img.onerror = null; img.src = 'icon.svg'; }
+};
 const luceneEsc = s => s.replace(/([+\-!(){}\[\]^"~*?:\\\/]|&&|\|\|)/g, '\\$1');
 
 /* ---------- views & navigatie ---------- */
@@ -84,14 +91,14 @@ function renderHome(){
   $('recentWrap').hidden = !rec.length;
   $('recent').innerHTML = rec.map(r => `
     <button class="tile" data-id="${esc(r.id)}">
-      <img class="art" src="${coverUrl(r.id)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='icon.svg'">
+      <img class="art" src="${coverUrl(r.id)}" data-rg="${esc(r.rg || '')}" alt="" loading="lazy" onerror="artErr(this)">
       <b>${esc(r.title)}</b><small>${esc(r.artist)}</small>
     </button>`).join('');
   $('recent').querySelectorAll('.tile').forEach(b => b.onclick = () => go('#/album/' + b.dataset.id));
 }
 function remember(rel){
   const rec = store.get('recent', []).filter(r => r.id !== rel.id);
-  rec.unshift({ id: rel.id, title: rel.title, artist: artistName(rel['artist-credit']) });
+  rec.unshift({ id: rel.id, rg: rel['release-group']?.id || '', title: rel.title, artist: artistName(rel['artist-credit']) });
   store.set('recent', rec.slice(0, 12));
 }
 
@@ -154,7 +161,7 @@ function renderResults(){
     const cat = (r['label-info'] || []).map(l => l['catalog-number']).filter(Boolean)[0];
     const meta = [r.date?.slice(0, 4), r.country, cat].filter(Boolean).join(' · ');
     return `<li><button class="item" data-id="${esc(r.id)}">
-      <img class="art" src="${coverUrl(r.id)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='icon.svg'">
+      <img class="art" src="${coverUrl(r.id)}" data-rg="${esc(r['release-group']?.id || '')}" alt="" loading="lazy" onerror="artErr(this)">
       <span><b>${esc(r.title)}</b><small>${esc(artistName(r['artist-credit']))}</small><small>${esc(meta)}</small>
         ${fmt ? `<span class="badge">${esc(fmt)}</span>` : ''}</span>
       <svg class="chev" viewBox="0 0 24 24" width="20" height="20"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -222,7 +229,7 @@ function stopScan(){
 const relCache = new Map();
 async function getRelease(id){
   if (relCache.has(id)) return relCache.get(id);
-  const r = await mb(`release/${id}?inc=recordings+artist-credits+labels`);
+  const r = await mb(`release/${id}?inc=recordings+artist-credits+labels+release-groups`);
   const tracks = [];
   const multi = (r.media || []).length > 1;
   (r.media || []).forEach((m, mi) => (m.tracks || []).forEach(t => {
@@ -235,7 +242,7 @@ async function getRelease(id){
       group: letter ? 'Kant ' + letter : multi ? `${/vinyl/i.test(m.format||'') ? 'Plaat' : 'Schijf'} ${mi + 1}` : ''
     });
   }));
-  const rel = { id, raw: r, title: r.title, artist: artistName(r['artist-credit']), tracks,
+  const rel = { id, rg: r['release-group']?.id || '', raw: r, title: r.title, artist: artistName(r['artist-credit']), tracks,
     meta: [r.date?.slice(0, 4), r['label-info']?.[0]?.label?.name].filter(Boolean).join(' · ') };
   relCache.set(id, rel);
   return rel;
@@ -246,10 +253,12 @@ async function renderAlbum(id){
   $('tracks').innerHTML = spinner();
   $('aTitle').textContent = ''; $('aArtist').textContent = ''; $('aMeta').textContent = '';
   const cover = $('cover'); cover.className = 'art';
-  cover.onerror = () => { cover.onerror = null; cover.src = 'icon.svg'; $('blur').style.backgroundImage = ''; };
-  cover.src = coverUrl(id, 500);
-  $('blur').style.backgroundImage = `url("${coverUrl(id)}")`;
+  cover.removeAttribute('src'); $('blur').style.backgroundImage = '';
   const rel = await getRelease(id);
+  cover.dataset.rg = rel.rg; cover.dataset.size = 500;
+  cover.onload = () => { if (!cover.src.endsWith('icon.svg')) $('blur').style.backgroundImage = `url("${cover.src}")`; };
+  cover.onerror = () => window.artErr(cover);
+  cover.src = coverUrl(id, 500);
   remember(rel.raw);
   $('title').textContent = rel.title;
   $('aTitle').textContent = rel.title;
@@ -318,14 +327,14 @@ function songHtml(t, hit){
       : `<p class="lyr">${esc(hit.plainLyrics)}</p>`;
   return songHead(t) + body;
 }
-let curRelId = '';
-const songHead = t => `<div class="songhead"><img class="art" src="${coverUrl(curRelId)}" alt="" onerror="this.onerror=null;this.src='icon.svg'"><div><h2>${esc(t.title)}</h2><p>${esc(t.num)} · ${esc(t.artist)}</p></div></div>`;
+let curRelId = '', curRg = '';
+const songHead = t => `<div class="songhead"><img class="art" src="${coverUrl(curRelId)}" data-rg="${esc(curRg)}" alt="" onerror="artErr(this)"><div><h2>${esc(t.title)}</h2><p>${esc(t.num)} · ${esc(t.artist)}</p></div></div>`;
 
 async function renderLyrics(id, i){
   const box = $('lyricsBox'); box.innerHTML = spinner();
   $('v-lyrics').querySelector('.pager').hidden = false;
   const rel = await getRelease(id);
-  curRelId = id;
+  curRelId = id; curRg = rel.rg;
   const t = rel.tracks[i];
   if (!t) return location.replace('#/album/' + id);
   $('title').textContent = rel.title;
@@ -349,7 +358,7 @@ async function renderAll(id){
   $('v-lyrics').querySelector('.pager').hidden = true;
   box.innerHTML = spinner();
   const rel = await getRelease(id);
-  curRelId = id;
+  curRelId = id; curRg = rel.rg;
   $('title').textContent = rel.title;
   box.innerHTML = rel.tracks.map((t, i) => `<div class="song" id="s${i}">${songHead(t)}${spinner()}</div>`).join('');
   const here = location.hash;
