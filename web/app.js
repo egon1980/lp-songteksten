@@ -336,10 +336,11 @@ function renderSettings(msg, cls){
   $('q-key').value = '';
   $('keyDel').hidden = !aiKey();
 }
-// Welke dienst? Google-sleutels beginnen met 'AIza', Anthropic-sleutels met 'sk-ant-'.
-const provider = k => /^AIza/.test(k) ? 'gemini' : 'claude';
-const errMsg = (status, m) => status === 401 || status === 403 || /API key not valid|invalid.*key/i.test(m) ? 'de sleutel is ongeldig'
-  : status === 429 ? 'de gratis limiet is even bereikt, probeer het over een minuutje opnieuw'
+// Welke dienst? Anthropic-sleutels beginnen met 'sk-ant-'; al het andere behandelen we als Google-sleutel.
+const provider = k => /^sk-ant-/.test(k) ? 'claude' : 'gemini';
+const errMsg = (status, m) => /API key not valid|invalid.*key|API_KEY_INVALID/i.test(m) || status === 401 ? 'de sleutel is ongeldig (' + m + ')'
+  : status === 403 ? 'geen toegang (' + m + ')'
+  : status === 429 ? 'limiet bereikt (' + m + ')'
   : status === 402 || /credit|balance/i.test(m) ? 'het tegoed is op' : m;
 
 async function claudeCall(key, content, maxTokens){
@@ -354,42 +355,59 @@ async function claudeCall(key, content, maxTokens){
   return (j.content || []).map(c => c.text || '').join('');
 }
 const GM = 'https://generativelanguage.googleapis.com/v1beta/';
-// Kies het nieuwste gewone Flash-model (of anders Flash-Lite) dat deze sleutel mag gebruiken.
-async function geminiPickModel(key){
-  const r = await fetch(GM + 'models?pageSize=200&key=' + encodeURIComponent(key));
+// Alle Gemini-modellen die deze sleutel mag gebruiken, in volgorde van voorkeur:
+// eerst gewone Flash (nieuwste eerst), dan Flash-Lite, dan de rest. Spraak-, beeld- en video-modellen slaan we over.
+async function geminiModels(key){
+  const r = await fetch(GM + 'models?pageSize=1000&key=' + encodeURIComponent(key));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(errMsg(r.status, j.error?.message || 'fout ' + r.status));
-  const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
+  const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => m.name.replace('models/', ''))
+    .filter(n => /gemini/.test(n) && !/tts|audio|live|image|imagen|veo|omni|embedding|transcribe|translate|research|robotics|computer/.test(n));
   const ver = n => +(/gemini-(\d+(?:\.\d+)?)/.exec(n)?.[1] || 0);
-  const pick = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
-  return pick(/^gemini-[\d.]+-flash$/) || pick(/^gemini-[\d.]+-flash-lite$/) || pick(/^gemini-flash-latest$/) || pick(/flash/) || null;
+  const rank = n => /^gemini-[\d.]+-flash$/.test(n) ? 0 : /^gemini-flash-latest$/.test(n) ? 1 : /^gemini-[\d.]+-flash-lite$/.test(n) ? 2
+    : /flash-lite/.test(n) ? 4 : /flash/.test(n) ? 3 : 5;
+  return names.sort((a, b) => rank(a) - rank(b) || ver(b) - ver(a) || a.length - b.length);
+}
+// Probeer de modellen één voor één tot er een antwoordt; onthoud het werkende model.
+async function geminiFindWorking(key, onTry){
+  const list = await geminiModels(key);
+  if (!list.length) throw new Error('deze sleutel heeft geen Gemini-modellen');
+  let last;
+  for (const m of list.slice(0, 8)) {
+    onTry?.(m);
+    try { await geminiCall(key, [{ text: 'Reply with OK' }], m); return m; }
+    catch (e) { last = e; if (/ongeldig/.test(e.message)) throw e; }
+  }
+  throw last;
 }
 async function geminiCall(key, parts, model){
-  model ||= store.get('aiModel', '') || await geminiPickModel(key);
+  model ||= store.get('aiModel', '') || await geminiFindWorking(key);
   const r = await fetch(`${GM}models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0 } })
   });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 404) { store.set('aiModel', ''); }   // model verdwenen: volgende keer opnieuw kiezen
+  if (r.status === 404 || r.status === 429 || r.status === 400) { if (store.get('aiModel', '') === model) store.set('aiModel', ''); }   // volgende keer opnieuw kiezen
   if (!r.ok) throw new Error(errMsg(r.status, j.error?.message || 'fout ' + r.status));
   return (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
 }
 $('keyForm').onsubmit = async e => {
   e.preventDefault();
-  const k = $('q-key').value.trim();
+  const k = $('q-key').value.replace(/\s+/g, '').replace(/[.,;]+$/, '');   // spaties en een losse punt aan het eind weghalen
   if (!k) return renderSettings('Plak eerst een sleutel', 'bad');
   renderSettings('Sleutel testen…');
   try {
     if (provider(k) === 'gemini') {
-      const model = await geminiPickModel(k);
-      if (!model) throw new Error('geen geschikt Gemini-model gevonden voor deze sleutel');
-      await geminiCall(k, [{ text: 'Reply with OK' }], model);
+      const model = await geminiFindWorking(k, m => renderSettings('Sleutel testen met ' + m + '…'));
       store.set('aiModel', model);
     } else await claudeCall(k, 'Reply with OK', 5);
     store.set('aiKey', k);
-    renderSettings(`✓ Sleutel werkt (${provider(k) === 'gemini' ? 'Google Gemini, gratis' : 'Anthropic Claude'}). AI-herkenning staat aan.`, 'ok');
-  } catch (err) { renderSettings('Sleutel werkt niet: ' + err.message, 'bad'); }
+    renderSettings(`✓ Sleutel werkt (${provider(k) === 'gemini' ? 'Google Gemini, model ' + store.get('aiModel', '') : 'Anthropic Claude'}). AI-herkenning staat aan.`, 'ok');
+  } catch (err) {
+    const net = err instanceof TypeError;   // fetch kon de server niet bereiken
+    renderSettings('Sleutel werkt niet: ' + (net ? 'geen verbinding met de AI-dienst (' + err.message + ')' : err.message), 'bad');
+  }
 };
 $('keyDel').onclick = () => { store.set('aiKey', ''); store.set('aiModel', ''); renderSettings('Sleutel verwijderd'); };
 
