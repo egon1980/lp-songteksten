@@ -124,19 +124,28 @@
       <p class="muted small">Met een eigen AI-sleutel herkent de app een hoes aan het <b>plaatje</b>, ook als er geen leesbare tekst op staat (zoals het ABBA-logo). Zonder sleutel leest de app alleen de tekst op de hoes.</p>
       <p id="keyState" class="keystate"></p>
       <form id="keyForm" class="pane">
-        <label><span>Anthropic API-sleutel</span><input id="q-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
+        <label><span>AI-sleutel (Google of Anthropic)</span><input id="q-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza… of sk-ant-…"></label>
         <button class="btn secondary">Opslaan en testen</button>
         <button type="button" id="keyDel" class="btn ghost">Sleutel verwijderen</button>
       </form>
-      <details class="howto">
-        <summary>Hoe kom ik aan een sleutel?</summary>
+      <details class="howto" open>
+        <summary>Gratis sleutel van Google (aanbevolen)</summary>
         <ol>
-          <li>Ga op een computer naar <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> en maak een account.</li>
-          <li>Laad bij <i>Billing</i> een klein tegoed op. Eén foto herkennen kost minder dan een tiende cent.</li>
-          <li>Maak bij <i>API Keys</i> een nieuwe sleutel en plak die hierboven.</li>
+          <li>Ga naar <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> en log in met een Google-account.</li>
+          <li>Tik op <i>Create API key</i> (of <i>API-sleutel maken</i>). Een creditcard is niet nodig.</li>
+          <li>Kopieer de sleutel (begint met <b>AIza</b>) en plak hem hierboven.</li>
         </ol>
-        <p class="muted small">De sleutel wordt alleen op dit toestel bewaard en gaat rechtstreeks naar Anthropic. Stel in de console gerust een maandlimiet in.</p>
+        <p class="muted small">Gratis, met een limiet per minuut en per dag die ruim genoeg is voor thuisgebruik. Google mag de gratis verzoeken gebruiken om zijn diensten te verbeteren.</p>
       </details>
+      <details class="howto">
+        <summary>Betaalde sleutel van Anthropic</summary>
+        <ol>
+          <li>Ga op <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> naar <i>Billing</i> en laad een klein tegoed op.</li>
+          <li>Maak bij <i>API Keys</i> een sleutel (begint met <b>sk-ant-</b>) en plak hem hierboven.</li>
+        </ol>
+        <p class="muted small">Eén foto kost een fractie van een cent.</p>
+      </details>
+      <p class="muted small">De sleutel wordt alleen op dit toestel bewaard en gaat rechtstreeks naar Google of Anthropic.</p>
     </div>
   </section>
 

@@ -332,11 +332,17 @@ const aiKey = () => store.get('aiKey', '');
 function renderSettings(msg, cls){
   const st = $('keyState');
   st.className = 'keystate ' + (cls || (aiKey() ? 'ok' : ''));
-  st.textContent = msg || (aiKey() ? '✓ AI-herkenning staat aan' : 'AI-herkenning staat uit (geen sleutel)');
+  st.textContent = msg || (aiKey() ? `✓ AI-herkenning staat aan (${provider(aiKey()) === 'gemini' ? 'Google Gemini' : 'Anthropic Claude'})` : 'AI-herkenning staat uit (geen sleutel)');
   $('q-key').value = '';
   $('keyDel').hidden = !aiKey();
 }
-async function aiCall(key, content, maxTokens = 300){
+// Welke dienst? Google-sleutels beginnen met 'AIza', Anthropic-sleutels met 'sk-ant-'.
+const provider = k => /^AIza/.test(k) ? 'gemini' : 'claude';
+const errMsg = (status, m) => status === 401 || status === 403 || /API key not valid|invalid.*key/i.test(m) ? 'de sleutel is ongeldig'
+  : status === 429 ? 'de gratis limiet is even bereikt, probeer het over een minuutje opnieuw'
+  : status === 402 || /credit|balance/i.test(m) ? 'het tegoed is op' : m;
+
+async function claudeCall(key, content, maxTokens){
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
@@ -344,21 +350,48 @@ async function aiCall(key, content, maxTokens = 300){
     body: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: maxTokens, messages: [{ role: 'user', content }] })
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const m = j.error?.message || ('fout ' + r.status);
-    throw new Error(r.status === 401 ? 'de sleutel is ongeldig' : r.status === 402 || /credit|balance/i.test(m) ? 'het tegoed is op' : m);
-  }
+  if (!r.ok) throw new Error(errMsg(r.status, j.error?.message || 'fout ' + r.status));
   return (j.content || []).map(c => c.text || '').join('');
+}
+const GM = 'https://generativelanguage.googleapis.com/v1beta/';
+// Kies het nieuwste gewone Flash-model (of anders Flash-Lite) dat deze sleutel mag gebruiken.
+async function geminiPickModel(key){
+  const r = await fetch(GM + 'models?pageSize=200&key=' + encodeURIComponent(key));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(errMsg(r.status, j.error?.message || 'fout ' + r.status));
+  const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
+  const ver = n => +(/gemini-(\d+(?:\.\d+)?)/.exec(n)?.[1] || 0);
+  const pick = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
+  return pick(/^gemini-[\d.]+-flash$/) || pick(/^gemini-[\d.]+-flash-lite$/) || pick(/^gemini-flash-latest$/) || pick(/flash/) || null;
+}
+async function geminiCall(key, parts, model){
+  model ||= store.get('aiModel', '') || await geminiPickModel(key);
+  const r = await fetch(`${GM}models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0 } })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 404) { store.set('aiModel', ''); }   // model verdwenen: volgende keer opnieuw kiezen
+  if (!r.ok) throw new Error(errMsg(r.status, j.error?.message || 'fout ' + r.status));
+  return (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
 }
 $('keyForm').onsubmit = async e => {
   e.preventDefault();
   const k = $('q-key').value.trim();
   if (!k) return renderSettings('Plak eerst een sleutel', 'bad');
   renderSettings('Sleutel testen…');
-  try { await aiCall(k, 'Reply with OK', 5); store.set('aiKey', k); renderSettings('✓ Sleutel werkt. AI-herkenning staat aan.', 'ok'); }
-  catch (err) { renderSettings('Sleutel werkt niet: ' + err.message, 'bad'); }
+  try {
+    if (provider(k) === 'gemini') {
+      const model = await geminiPickModel(k);
+      if (!model) throw new Error('geen geschikt Gemini-model gevonden voor deze sleutel');
+      await geminiCall(k, [{ text: 'Reply with OK' }], model);
+      store.set('aiModel', model);
+    } else await claudeCall(k, 'Reply with OK', 5);
+    store.set('aiKey', k);
+    renderSettings(`✓ Sleutel werkt (${provider(k) === 'gemini' ? 'Google Gemini, gratis' : 'Anthropic Claude'}). AI-herkenning staat aan.`, 'ok');
+  } catch (err) { renderSettings('Sleutel werkt niet: ' + err.message, 'bad'); }
 };
-$('keyDel').onclick = () => { store.set('aiKey', ''); renderSettings('Sleutel verwijderd'); };
+$('keyDel').onclick = () => { store.set('aiKey', ''); store.set('aiModel', ''); renderSettings('Sleutel verwijderd'); };
 
 function toJpeg(src, w, h, max = 1280){
   const k = Math.min(1, max / Math.max(w, h));
@@ -366,14 +399,15 @@ function toJpeg(src, w, h, max = 1280){
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', .85).split(',')[1];
 }
+const AI_PROMPT = 'This is a photo of a vinyl record sleeve, or the label in the middle of a record. Identify the release. ' +
+  'Use the cover art, logos and any text. Reply with ONLY a JSON object, no other text: ' +
+  '{"artist": "...", "album": "...", "sure": true|false}. Use the original artist and album title as released. ' +
+  'If you cannot tell at all, reply {"artist": "", "album": "", "sure": false}.';
 async function aiIdentify(src, w, h){
-  const txt = await aiCall(aiKey(), [
-    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: toJpeg(src, w, h) } },
-    { type: 'text', text: 'This is a photo of a vinyl record sleeve, or the label in the middle of a record. Identify the release. ' +
-      'Use the cover art, logos and any text. Reply with ONLY a JSON object, no other text: ' +
-      '{"artist": "...", "album": "...", "sure": true|false}. Use the original artist and album title as released. ' +
-      'If you cannot tell at all, reply {"artist": "", "album": "", "sure": false}.' }
-  ]);
+  const key = aiKey(), img = toJpeg(src, w, h);
+  const txt = provider(key) === 'gemini'
+    ? await geminiCall(key, [{ inline_data: { mime_type: 'image/jpeg', data: img } }, { text: AI_PROMPT }])
+    : await claudeCall(key, [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img } }, { type: 'text', text: AI_PROMPT }], 300);
   const m = txt.match(/\{[\s\S]*\}/);
   if (!m) return null;
   try { const o = JSON.parse(m[0]); return o.album || o.artist ? o : null; } catch { return null; }
