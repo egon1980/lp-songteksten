@@ -51,7 +51,7 @@ main{max-width:720px;margin:0 auto;padding:16px 16px 32px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .hero-text h2{margin:4px 0 6px;font-size:clamp(26px,7vw,34px);line-height:1.1;font-weight:800;letter-spacing:-.02em}
 .hero-text p{margin:0 auto;max-width:32ch;color:var(--muted);font-size:16px}
-.hero .btn{max-width:400px}
+.actions{display:grid;gap:10px;width:100%;max-width:400px}
 
 .card{background:var(--s1);border:1px solid #ffffff0a;border-radius:var(--r);padding:18px}
 .card-title{margin:0 0 14px;font-size:16px;font-weight:700}
@@ -95,6 +95,23 @@ input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-
 .frame i{position:absolute;left:6%;right:6%;top:50%;height:2px;background:var(--acc);box-shadow:0 0 12px var(--acc);animation:scan 1.8s ease-in-out infinite}
 @keyframes scan{0%,100%{transform:translateY(-28px)}50%{transform:translateY(28px)}}
 .scan-msg{text-align:center;color:var(--muted);margin:16px 0}
+
+/* ---------- foto van de hoes ---------- */
+.cam.square{aspect-ratio:1;max-height:none;max-width:520px}
+.cam.square img{width:100%;height:100%;object-fit:cover;display:block}
+.sqframe{position:absolute;inset:7%;border:2px solid #ffffffcc;border-radius:14px;box-shadow:0 0 0 999px #0007;pointer-events:none}
+.ocrprog{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:8px;background:#000a;text-align:center;padding:20px}
+.ocrprog .spinner{margin:0}
+.ocrprog p{margin:0;font-weight:600}
+.bar{width:200px;height:6px;border-radius:9px;background:#ffffff26;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+.photo-actions{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;max-width:520px;margin:0 auto}
+.photo-actions .file{width:auto;justify-self:start;min-height:48px;font-size:15px;cursor:pointer}
+.shutter{width:76px;height:76px;border-radius:50%;border:5px solid var(--ink);background:var(--acc);box-shadow:0 0 0 3px var(--bg) inset}
+.shutter:active{transform:scale(.94)}
+.shutter:disabled{opacity:.4}
+.ocrform{display:grid;gap:10px;margin-bottom:16px;background:var(--s1);border:1px solid #ffffff0a;border-radius:var(--r);padding:16px}
+.tile small.y{color:var(--faint)}
 
 /* ---------- album ---------- */
 .albumhero{position:relative;display:grid;justify-items:center;text-align:center;padding:12px 0 20px;isolation:isolate}

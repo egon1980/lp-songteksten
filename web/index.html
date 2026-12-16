@@ -35,12 +35,18 @@
       <div class="disc" aria-hidden="true"><div class="label"></div></div>
       <div class="hero-text">
         <h2>Welke plaat ligt er op?</h2>
-        <p>Scan de streepjescode op de achterkant van de hoes en lees mee met elk nummer.</p>
+        <p>Maak een foto van de hoes of scan de streepjescode, en lees mee met elk nummer.</p>
       </div>
-      <button id="scanBtn" class="btn primary xl">
-        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8v8M10 8v8M13 8v6M16 8v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        LP scannen
-      </button>
+      <div class="actions">
+        <button id="photoBtn" class="btn primary xl">
+          <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          Foto van de hoes
+        </button>
+        <button id="scanBtn" class="btn ghost xl">
+          <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8v8M10 8v8M13 8v6M16 8v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          Streepjescode
+        </button>
+      </div>
     </div>
 
     <div class="card">
@@ -82,10 +88,35 @@
     <p id="scanMsg" class="scan-msg">Houd de streepjescode binnen het kader…</p>
   </section>
 
+  <!-- FOTO VAN DE HOES -->
+  <section id="v-photo" class="view" hidden>
+    <div class="cam square" id="photoCam">
+      <video id="pvideo" playsinline muted></video>
+      <img id="pshot" alt="Gemaakte foto" hidden>
+      <div class="sqframe"></div>
+      <div id="ocrProg" class="ocrprog" hidden><div class="spinner"></div><p id="ocrMsg">Tekst lezen…</p><div class="bar"><i id="ocrBar"></i></div></div>
+    </div>
+    <p id="photoMsg" class="scan-msg">Fotografeer de voorkant van de hoes, of het label in het midden van de plaat. Zorg dat de naam en titel goed leesbaar zijn.</p>
+    <div class="photo-actions">
+      <label class="btn ghost file">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 16l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        Galerij
+        <input type="file" id="pfile" accept="image/*" hidden>
+      </label>
+      <button id="shutter" class="shutter" aria-label="Foto maken"></button>
+      <span class="spacer"></span>
+    </div>
+  </section>
+
   <!-- RESULTS -->
   <section id="v-results" class="view" hidden>
+    <form id="ocrForm" class="ocrform" hidden>
+      <label><span>Herkende tekst (pas gerust aan)</span><input id="q-ocr" autocomplete="off"></label>
+      <button class="btn secondary">Opnieuw zoeken</button>
+    </form>
     <p id="resInfo" class="muted"></p>
     <ul id="results" class="list"></ul>
+    <div id="rgResults" class="grid"></div>
   </section>
 
   <!-- ALBUM -->
@@ -117,6 +148,7 @@
 </main>
 
 <script src="lib/zxing.min.js"></script>
+<script src="lib/ocr/tesseract.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

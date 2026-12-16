@@ -40,7 +40,7 @@ window.artErr = img => {
 const luceneEsc = s => s.replace(/([+\-!(){}\[\]^"~*?:\\\/]|&&|\|\|)/g, '\\$1');
 
 /* ---------- views & navigatie ---------- */
-const views = ['home','scan','results','album','lyrics'];
+const views = ['home','scan','photo','results','album','lyrics'];
 let depth = 0, pushing = false, replacing = false;
 function go(hash){ pushing = true; location.hash = hash; }
 function swap(hash){ replacing = true; location.replace(hash); }
@@ -58,6 +58,7 @@ function show(name, title){
   $('back').hidden = name === 'home';
   $('fontctl').hidden = name !== 'lyrics';
   if (name !== 'scan') stopScan();
+  if (name !== 'photo') stopPhoto();
   if (name === 'lyrics') keepAwake(); else releaseAwake();
   scrollTo(0, 0);
 }
@@ -66,8 +67,9 @@ async function route(){
   const [, view, a, b] = (location.hash || '#/').split('/');
   try {
     if (!view) { renderHome(); return show('home'); }
-    if (view === 'scan') { show('scan', 'Scannen'); return startScan(); }
-    if (view === 'resultaten') { if (!lastResults) return location.replace('#/'); show('results', 'Kies je LP'); return renderResults(); }
+    if (view === 'scan') { show('scan', 'Streepjescode scannen'); return startScan(); }
+    if (view === 'foto') { show('photo', 'Foto van de hoes'); return startPhoto(); }
+    if (view === 'resultaten') { if (!lastResults) return location.replace('#/'); show('results', lastMode === 'rg' ? 'Kies de hoes' : 'Kies je LP'); return renderResults(); }
     if (view === 'album') { show('album', 'Album'); return await renderAlbum(a); }
     if (view === 'tekst') { show('lyrics', 'Songtekst'); return await renderLyrics(a, +b); }
     if (view === 'alles') { show('lyrics', 'Alle songteksten'); return await renderAll(a); }
@@ -85,6 +87,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   $('f-' + t.dataset.tab).querySelector('input').focus();
 });
 $('scanBtn').onclick = () => go('#/scan');
+$('photoBtn').onclick = () => go('#/foto');
 
 function renderHome(){
   const rec = store.get('recent', []);
@@ -103,7 +106,7 @@ function remember(rel){
 }
 
 /* ---------- zoeken ---------- */
-let lastResults = null, lastInfo = '';
+let lastResults = null, lastInfo = '', lastMode = 'rel';
 async function search(query, info, autoOpen){
   $('v-results').hidden = true;
   toast('Zoeken…', 20000);
@@ -117,7 +120,7 @@ async function runSearch(queries, info, autoOpen){
     let rels = [];
     for (const q of queries) { ({ rels } = await search(q, info)); if (rels.length) break; }
     if (!rels.length) { toast('Niets gevonden. Probeer een andere zoekmethode.', 5000); return; }
-    lastResults = rels; lastInfo = info;
+    lastResults = rels; lastInfo = info; lastMode = 'rel';
     if (autoOpen && rels.length === 1) return go('#/album/' + rels[0].id);
     go('#/resultaten');
   } catch (e) { toast('Zoeken mislukt: ' + e.message, 5000); }
@@ -155,6 +158,9 @@ function searchBarcode(code){
 }
 
 function renderResults(){
+  const rg = lastMode === 'rg';
+  $('ocrForm').hidden = !rg; $('results').hidden = rg; $('rgResults').hidden = !rg;
+  if (rg) return renderRgResults();
   $('resInfo').textContent = `${lastResults.length} uitgave${lastResults.length === 1 ? '' : 's'} gevonden voor ${lastInfo}`;
   $('results').innerHTML = lastResults.map(r => {
     const fmt = [...new Set((r.media || []).map(m => m.format).filter(Boolean))].join(', ');
@@ -168,6 +174,145 @@ function renderResults(){
     </button></li>`;
   }).join('');
   $('results').querySelectorAll('.item').forEach(b => b.onclick = () => go('#/album/' + b.dataset.id));
+}
+
+/* ---------- foto van de hoes (tekstherkenning op het toestel) ---------- */
+let pstream = null, ocrWorker = null, ocrBusy = false;
+const abs = p => new URL(p, location.href).href;
+async function startPhoto(){
+  $('pshot').hidden = true; $('pvideo').hidden = false; $('ocrProg').hidden = true; $('shutter').disabled = false;
+  $('photoMsg').textContent = 'Fotografeer de voorkant van de hoes, of het label in het midden van de plaat. Zorg dat de naam en titel goed leesbaar zijn.';
+  try {
+    pstream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1920 } } });
+    $('pvideo').srcObject = pstream; await $('pvideo').play();
+  } catch (e) {
+    $('photoMsg').textContent = e.name === 'NotAllowedError'
+      ? 'Geen toegang tot de camera. Geef toestemming in de instellingen, of kies een foto uit de galerij.'
+      : 'De camera kon niet starten. Kies een foto uit de galerij.';
+  }
+  getOcr().catch(() => {});   // alvast laden, zodat het lezen straks sneller gaat
+}
+function stopPhoto(){
+  pstream?.getTracks().forEach(t => t.stop()); pstream = null;
+  const v = $('pvideo'); if (v.srcObject) v.srcObject = null;
+}
+function getOcr(){
+  ocrWorker ??= Tesseract.createWorker('eng', 1, {
+    workerPath: abs('lib/ocr/worker.min.js'), corePath: abs('lib/ocr/core'), langPath: abs('lib/ocr/lang'),
+    logger: m => { if (ocrBusy && m.status === 'recognizing text') { $('ocrBar').style.width = Math.round(m.progress * 100) + '%'; } }
+  }).catch(e => { ocrWorker = null; throw e; });
+  return ocrWorker;
+}
+// Snijd het vierkant uit (zoals het kader), schaal en maak grijs met meer contrast.
+function prepCanvas(src, w, h, invert){
+  const side = Math.min(w, h), sx = (w - side) / 2, sy = (h - side) / 2;
+  const size = Math.min(1600, Math.max(900, side));
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, sx, sy, side, side, 0, 0, size, size);
+  const d = g.getImageData(0, 0, size, size), p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    let y = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+    y = Math.max(0, Math.min(255, (y - 128) * 1.5 + 128));
+    if (invert) y = 255 - y;
+    p[i] = p[i + 1] = p[i + 2] = y;
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+const STOP = new Set('stereo mono records record recording lp vinyl side digital digitally remastered remaster edition deluxe the of and a records. inc ltd made in all rights reserved warning unauthorized copying produced by'.split(' '));
+function wordsFrom(data){
+  const out = [];
+  for (const b of data.blocks || []) for (const pa of b.paragraphs || []) for (const l of pa.lines || []) for (const w of l.words || []) {
+    const t = w.text.replace(/[^\p{L}\p{N}'&]/gu, '');
+    if (w.confidence >= 55 && t.length >= 2 && /\p{L}/u.test(t) && !STOP.has(t.toLowerCase())) out.push(t);
+  }
+  return out;
+}
+async function readImage(src, w, h){
+  ocrBusy = true;
+  $('ocrProg').hidden = false; $('ocrBar').style.width = '0%';
+  $('ocrMsg').textContent = ocrWorker ? 'Tekst op de hoes lezen…' : 'Tekstherkenning laden…';
+  $('shutter').disabled = true;
+  try {
+    const worker = await getOcr();
+    $('ocrMsg').textContent = 'Tekst op de hoes lezen…';
+    let words = wordsFrom((await worker.recognize(prepCanvas(src, w, h, false), {}, { blocks: true, text: true })).data);
+    if (words.length < 2) {   // lichte letters op donkere hoes? Probeer omgekeerd.
+      $('ocrMsg').textContent = 'Nog een keer proberen…'; $('ocrBar').style.width = '0%';
+      words = words.concat(wordsFrom((await worker.recognize(prepCanvas(src, w, h, true), {}, { blocks: true, text: true })).data));
+    }
+    words = [...new Set(words)].slice(0, 10);
+    if (!words.length) {
+      $('ocrProg').hidden = true; $('shutter').disabled = false; $('pshot').hidden = true; $('pvideo').hidden = false;
+      $('photoMsg').textContent = 'Er was geen tekst te lezen op deze foto. Probeer het label in het midden van de plaat, of zoek op naam.';
+      return;
+    }
+    stopPhoto();
+    history.replaceState(null, '', '#/'); depth = Math.max(0, depth - 1); route();
+    await coverSearch(words.join(' '));
+  } catch (e) {
+    console.error(e);
+    $('ocrProg').hidden = true; $('shutter').disabled = false;
+    $('photoMsg').textContent = 'Het lezen van de foto lukte niet (' + (e.message || e) + '). Controleer de internetverbinding en probeer opnieuw.';
+  } finally { ocrBusy = false; }
+}
+$('shutter').onclick = () => {
+  const v = $('pvideo');
+  if (!v.videoWidth) return toast('De camera is nog niet klaar');
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  $('pshot').src = c.toDataURL('image/jpeg', .8); $('pshot').hidden = false; v.hidden = true;
+  readImage(c, c.width, c.height);
+};
+$('pfile').onchange = e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  const img = new Image();
+  img.onload = () => { $('pshot').src = img.src; $('pshot').hidden = false; $('pvideo').hidden = true; readImage(img, img.naturalWidth, img.naturalHeight); };
+  img.onerror = () => toast('Deze foto kon niet geopend worden');
+  img.src = URL.createObjectURL(f);
+};
+
+/* zoeken op losse woorden: albums (release-groups) waarvan titel of artiest overeenkomt */
+async function coverSearch(text){
+  const words = text.split(/\s+/).filter(Boolean).map(luceneEsc).join(' ');
+  if (!words) return;
+  try {
+    toast('Albums zoeken…', 20000);
+    const q = `(releasegroup:(${words}) OR artist:(${words}) OR artistname:(${words}))`;
+    const data = await mb('release-group/?limit=24&query=' + encodeURIComponent(q));
+    $('status').hidden = true;
+    const rgs = data['release-groups'] || [];
+    if (!rgs.length) { toast('Niets gevonden. Pas de tekst aan of zoek op naam.', 5000); }
+    lastResults = rgs; lastInfo = text; lastMode = 'rg';
+    if (location.hash === '#/resultaten') route(); else go('#/resultaten');
+  } catch (e) { toast('Zoeken mislukt: ' + e.message, 5000); }
+}
+$('ocrForm').onsubmit = e => { e.preventDefault(); coverSearch($('q-ocr').value.trim()); };
+function renderRgResults(){
+  $('q-ocr').value = lastInfo;
+  $('resInfo').textContent = lastResults.length ? 'Tik op de juiste hoes:' : 'Geen albums gevonden. Pas de tekst hierboven aan.';
+  $('rgResults').innerHTML = lastResults.map(g => `
+    <button class="tile" data-rg="${esc(g.id)}">
+      <img class="art" src="${rgUrl(g.id)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='icon.svg'">
+      <b>${esc(g.title)}</b><small>${esc(artistName(g['artist-credit']))}</small>
+      <small class="y">${esc([g['first-release-date']?.slice(0, 4), g['primary-type']].filter(Boolean).join(' · '))}</small>
+    </button>`).join('');
+  $('rgResults').querySelectorAll('.tile').forEach(b => b.onclick = () => openGroup(b.dataset.rg));
+}
+// Kies binnen een album de best passende uitgave: liefst officieel vinyl, en dan de oudste.
+async function openGroup(rg){
+  try {
+    toast('Album openen…', 20000);
+    const d = await mb(`release?release-group=${rg}&inc=media&limit=100`);
+    $('status').hidden = true;
+    const rels = (d.releases || []).filter(r => (r.media || []).some(m => m['track-count']));
+    if (!rels.length) return toast('Van dit album is geen tracklijst bekend', 5000);
+    const score = r => (isVinyl(r) ? 0 : 2) + (r.status === 'Official' ? 0 : 1);
+    rels.sort((a, b) => score(a) - score(b) || (a.date || '9999').localeCompare(b.date || '9999'));
+    go('#/album/' + rels[0].id);
+  } catch (e) { toast('Openen mislukt: ' + e.message, 5000); }
 }
 
 /* ---------- scanner ---------- */
@@ -382,9 +527,10 @@ let lock = null, wantLock = false;
 async function keepAwake(){ wantLock = true; try { lock ??= await navigator.wakeLock?.request('screen'); lock?.addEventListener('release', () => lock = null); } catch {} }
 function releaseAwake(){ wantLock = false; lock?.release().catch(() => {}); lock = null; }
 document.addEventListener('visibilitychange', () => { 
-  if (document.visibilityState === 'hidden') return stopScan();
+  if (document.visibilityState === 'hidden') { stopPhoto(); return stopScan(); }
   if (wantLock) keepAwake();
   if (location.hash === '#/scan' && !scanning) startScan();
+  if (location.hash === '#/foto' && !pstream && !ocrBusy) startPhoto();
 });
 
 route();
