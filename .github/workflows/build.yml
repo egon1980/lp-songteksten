@@ -27,14 +27,21 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks; fi
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks
+            echo "Vaste handtekening wordt gebruikt"
+          else
+            echo "Geen vaste handtekening gevonden (debug-sleutel)"
+          fi
       - name: APK bouwen
         working-directory: android
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: gradle assembleRelease --no-daemon
-      - name: APK hernoemen
-        run: cp android/app/build/outputs/apk/release/app-release.apk LP-Songteksten.apk
+      - name: APK hernoemen en handtekening tonen
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk LP-Songteksten.apk
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs LP-Songteksten.apk | grep -i "Signer #1 certificate DN"
       - uses: actions/upload-artifact@v4
         with:
           name: LP-Songteksten-apk

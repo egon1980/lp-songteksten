@@ -20,12 +20,15 @@ const spinner = () => '<div class="spinner" role="status" aria-label="Bezig met 
 /* ---------- netwerk ---------- */
 const MB = 'https://musicbrainz.org/ws/2/';
 let mbLast = 0;
-async function mb(path){
+async function mb(path, tries = 0){
   const wait = mbLast + 1100 - Date.now();          // MusicBrainz: max ~1 verzoek per seconde
   if (wait > 0) await sleep(wait);
   mbLast = Date.now();
   const r = await fetch(MB + path + (path.includes('?') ? '&' : '?') + 'fmt=json');
-  if (r.status === 503) { await sleep(1500); return mb(path); }
+  if (r.status === 503 || r.status === 429) {
+    if (tries < 4) { await sleep(1500 * (tries + 1)); return mb(path, tries + 1); }
+    throw new Error('de muziekdatabase is even erg druk, probeer het over een minuutje opnieuw');
+  }
   if (!r.ok) throw new Error('MusicBrainz gaf fout ' + r.status);
   return r.json();
 }
@@ -179,8 +182,15 @@ function renderResults(){
 /* ---------- foto van de hoes (tekstherkenning op het toestel) ---------- */
 let pstream = null, ocrWorker = null, ocrBusy = false;
 const abs = p => new URL(p, location.href).href;
+// iPhone/iPad: de gewone camera-app gebruiken (scherpe foto in volle resolutie) in plaats van het live beeld.
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function startPhoto(){
-  $('pshot').hidden = true; $('pvideo').hidden = false; $('ocrProg').hidden = true; $('shutter').disabled = false;
+  $('pshot').hidden = true; $('pvideo').hidden = IOS; $('pios').hidden = !IOS; $('ocrProg').hidden = true; $('shutter').disabled = false;
+  if (IOS) {
+    $('photoMsg').textContent = 'Fotografeer de voorkant van de hoes, of het label in het midden van de plaat. Ga recht ervoor staan en zorg dat de naam en titel scherp en goed leesbaar zijn.';
+    getOcr().catch(() => {});
+    return;
+  }
   $('photoMsg').textContent = 'Fotografeer de voorkant van de hoes, of het label in het midden van de plaat. Zorg dat de naam en titel goed leesbaar zijn.';
   try {
     pstream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1920 } } });
@@ -203,17 +213,18 @@ function getOcr(){
   }).catch(e => { ocrWorker = null; throw e; });
   return ocrWorker;
 }
-// Snijd het vierkant uit (zoals het kader), schaal en maak grijs met meer contrast.
-function prepCanvas(src, w, h, invert){
+// Snijd het vierkant uit (zoals het kader), schaal naar ~1000px en maak grijs met wat meer contrast.
+// (Getest: Tesseract leest hoezen het best op deze maat met mild contrast.)
+function prepCanvas(src, w, h, invert, size = 1000){
   const side = Math.min(w, h), sx = (w - side) / 2, sy = (h - side) / 2;
-  const size = Math.min(1600, Math.max(900, side));
   const c = document.createElement('canvas'); c.width = c.height = size;
   const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
   g.drawImage(src, sx, sy, side, side, 0, 0, size, size);
   const d = g.getImageData(0, 0, size, size), p = d.data;
   for (let i = 0; i < p.length; i += 4) {
     let y = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
-    y = Math.max(0, Math.min(255, (y - 128) * 1.5 + 128));
+    y = Math.max(0, Math.min(255, (y - 128) * 1.4 + 128));
     if (invert) y = 255 - y;
     p[i] = p[i + 1] = p[i + 2] = y;
   }
@@ -222,10 +233,10 @@ function prepCanvas(src, w, h, invert){
 }
 const STOP = new Set('stereo mono records record recording lp vinyl side digital digitally remastered remaster edition deluxe the of and a records. inc ltd made in all rights reserved warning unauthorized copying produced by'.split(' '));
 function wordsFrom(data){
-  const out = [];
+  const out = [];  // [{t, c}]
   for (const b of data.blocks || []) for (const pa of b.paragraphs || []) for (const l of pa.lines || []) for (const w of l.words || []) {
     const t = w.text.replace(/[^\p{L}\p{N}'&]/gu, '');
-    if (w.confidence >= 55 && t.length >= 2 && /\p{L}/u.test(t) && !STOP.has(t.toLowerCase())) out.push(t);
+    if (w.confidence >= 50 && t.length >= 2 && /\p{L}/u.test(t) && !STOP.has(t.toLowerCase())) out.push({ t, c: w.confidence });
   }
   return out;
 }
@@ -236,15 +247,24 @@ async function readImage(src, w, h){
   $('shutter').disabled = true;
   try {
     const worker = await getOcr();
-    $('ocrMsg').textContent = 'Tekst op de hoes lezen…';
-    let words = wordsFrom((await worker.recognize(prepCanvas(src, w, h, false), {}, { blocks: true, text: true })).data);
-    if (words.length < 2) {   // lichte letters op donkere hoes? Probeer omgekeerd.
-      $('ocrMsg').textContent = 'Nog een keer proberen…'; $('ocrBar').style.width = '0%';
-      words = words.concat(wordsFrom((await worker.recognize(prepCanvas(src, w, h, true), {}, { blocks: true, text: true })).data));
+    // Drie leesrondes, daarna de zekerste woorden samenvoegen:
+    //  PSM 11 = losse tekst overal op de hoes, PSM 3 = gewone tekstblokken, en omgekeerd voor lichte letters op donker.
+    const passes = [['11', false], ['3', false], ['11', true]];
+    const found = [];
+    for (let i = 0; i < passes.length; i++) {
+      const [psm, inv] = passes[i];
+      $('ocrMsg').textContent = `Tekst op de hoes lezen… (${i + 1}/${passes.length})`; $('ocrBar').style.width = '0%';
+      await worker.setParameters({ tessedit_pageseg_mode: psm });
+      found.push(...wordsFrom((await worker.recognize(prepCanvas(src, w, h, inv), {}, { blocks: true, text: true })).data));
     }
-    words = [...new Set(words)].slice(0, 10);
+    const a = found, b = [];
+    const best = new Map();
+    for (const x of [...a, ...b]) { const key = x.t.toLowerCase(); if (!best.has(key) || best.get(key).c < x.c) best.set(key, x); }
+    // de zekerste woorden, in de volgorde waarin ze op de hoes staan
+    const keep = new Set([...best.values()].sort((x, y) => y.c - x.c).slice(0, 8).map(x => x.t.toLowerCase()));
+    let words = [...best.values()].filter(x => keep.has(x.t.toLowerCase())).map(x => x.t);
     if (!words.length) {
-      $('ocrProg').hidden = true; $('shutter').disabled = false; $('pshot').hidden = true; $('pvideo').hidden = false;
+      $('ocrProg').hidden = true; $('shutter').disabled = false; $('pshot').hidden = true; $('pvideo').hidden = IOS; $('pios').hidden = !IOS;
       $('photoMsg').textContent = 'Er was geen tekst te lezen op deze foto. Probeer het label in het midden van de plaat, of zoek op naam.';
       return;
     }
@@ -257,26 +277,39 @@ async function readImage(src, w, h){
     $('photoMsg').textContent = 'Het lezen van de foto lukte niet (' + (e.message || e) + '). Controleer de internetverbinding en probeer opnieuw.';
   } finally { ocrBusy = false; }
 }
-$('shutter').onclick = () => {
+$('shutter').onclick = async () => {
+  if (IOS) return $('pcam').click();
   const v = $('pvideo');
+  const track = pstream?.getVideoTracks()[0];
+  if (track && 'ImageCapture' in window) {   // echte foto in volle resolutie (Android)
+    try {
+      $('shutter').disabled = true;
+      const blob = await new ImageCapture(track).takePhoto();
+      return openImage(blob);
+    } catch (e) { console.warn('takePhoto mislukt, val terug op videobeeld', e); $('shutter').disabled = false; }
+  }
   if (!v.videoWidth) return toast('De camera is nog niet klaar');
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d').drawImage(v, 0, 0);
   $('pshot').src = c.toDataURL('image/jpeg', .8); $('pshot').hidden = false; v.hidden = true;
   readImage(c, c.width, c.height);
 };
-$('pfile').onchange = e => {
-  const f = e.target.files?.[0]; e.target.value = '';
-  if (!f) return;
+function openImage(blob){
   const img = new Image();
-  img.onload = () => { $('pshot').src = img.src; $('pshot').hidden = false; $('pvideo').hidden = true; readImage(img, img.naturalWidth, img.naturalHeight); };
-  img.onerror = () => toast('Deze foto kon niet geopend worden');
-  img.src = URL.createObjectURL(f);
+  img.onload = () => { $('pshot').src = img.src; $('pshot').hidden = false; $('pvideo').hidden = true; $('pios').hidden = true; readImage(img, img.naturalWidth, img.naturalHeight); };
+  img.onerror = () => { $('shutter').disabled = false; toast('Deze foto kon niet geopend worden'); };
+  img.src = URL.createObjectURL(blob);
+}
+$('pfile').onchange = $('pcam').onchange = e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (f) openImage(f);
 };
 
 /* zoeken op losse woorden: albums (release-groups) waarvan titel of artiest overeenkomt */
 async function coverSearch(text){
-  const words = text.split(/\s+/).filter(Boolean).map(luceneEsc).join(' ');
+  // woorden van 5+ letters 'vaag' zoeken, zodat kleine leesfouten niet uitmaken
+  // lange woorden ook 'vaag' en als begin van een woord zoeken (bijv. 'Disintegra' → Disintegration)
+  const words = text.split(/\s+/).filter(Boolean).map(w => { const e = luceneEsc(w); return w.length >= 5 ? `${e} ${e}~1 ${e.toLowerCase()}*` : e; }).join(' ');
   if (!words) return;
   try {
     toast('Albums zoeken…', 20000);

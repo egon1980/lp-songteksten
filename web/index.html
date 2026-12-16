@@ -93,6 +93,10 @@
     <div class="cam square" id="photoCam">
       <video id="pvideo" playsinline muted></video>
       <img id="pshot" alt="Gemaakte foto" hidden>
+      <div id="pios" class="pios" hidden>
+        <svg viewBox="0 0 24 24" width="64" height="64" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        <p>Tik op de rode knop om de camera te openen</p>
+      </div>
       <div class="sqframe"></div>
       <div id="ocrProg" class="ocrprog" hidden><div class="spinner"></div><p id="ocrMsg">Tekst lezen…</p><div class="bar"><i id="ocrBar"></i></div></div>
     </div>
@@ -103,6 +107,7 @@
         Galerij
         <input type="file" id="pfile" accept="image/*" hidden>
       </label>
+      <input type="file" id="pcam" accept="image/*" capture="environment" hidden>
       <button id="shutter" class="shutter" aria-label="Foto maken"></button>
       <span class="spacer"></span>
     </div>
