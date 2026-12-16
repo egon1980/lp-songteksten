@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LP Teksten">
+<title>LP Songteksten</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <button id="back" class="icon-btn" aria-label="Terug" hidden>
+    <svg viewBox="0 0 24 24" width="24" height="24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <h1 id="title">LP Songteksten</h1>
+  <div id="fontctl" hidden>
+    <button class="icon-btn small" id="fsDown" aria-label="Kleinere letters">A<sup>−</sup></button>
+    <button class="icon-btn" id="fsUp" aria-label="Grotere letters">A<sup>+</sup></button>
+  </div>
+</header>
+
+<main id="app">
+  <!-- HOME -->
+  <section id="v-home" class="view">
+    <div class="hero">
+      <div class="disc" aria-hidden="true"><div class="label"></div></div>
+      <div class="hero-text">
+        <h2>Welke plaat ligt er op?</h2>
+        <p>Scan de streepjescode op de achterkant van de hoes en lees mee met elk nummer.</p>
+      </div>
+      <button id="scanBtn" class="btn primary xl">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8v8M10 8v8M13 8v6M16 8v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        LP scannen
+      </button>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">Of zoek de plaat op</h3>
+      <div class="seg" role="tablist">
+        <button role="tab" class="tab on" data-tab="naam">Naam</button>
+        <button role="tab" class="tab" data-tab="catno">Catalogusnr.</button>
+        <button role="tab" class="tab" data-tab="code">Streepjescode</button>
+      </div>
+      <form id="f-naam" class="pane">
+        <label><span>Artiest</span><input id="q-artist" autocomplete="off" placeholder="bijv. Fleetwood Mac"></label>
+        <label><span>Album</span><input id="q-album" autocomplete="off" placeholder="bijv. Rumours"></label>
+        <button class="btn secondary">Zoeken</button>
+      </form>
+      <form id="f-catno" class="pane" hidden>
+        <label><span>Catalogusnummer</span><input id="q-catno" autocomplete="off" placeholder="bijv. PCS 7088"></label>
+        <p class="hint">Staat meestal op het label in het midden van de plaat of op de rug van de hoes.</p>
+        <button class="btn secondary">Zoeken</button>
+      </form>
+      <form id="f-code" class="pane" hidden>
+        <label><span>Streepjescode</span><input id="q-code" inputmode="numeric" autocomplete="off" placeholder="bijv. 0081227954093"></label>
+        <p class="hint">Typ de cijfers onder de streepjes over als scannen niet lukt.</p>
+        <button class="btn secondary">Zoeken</button>
+      </form>
+    </div>
+
+    <div id="recentWrap" hidden>
+      <h3 class="section-title">Laatst bekeken</h3>
+      <div id="recent" class="grid"></div>
+    </div>
+  </section>
+
+  <!-- SCANNER -->
+  <section id="v-scan" class="view" hidden>
+    <div class="cam">
+      <video id="video" playsinline muted></video>
+      <div class="frame"><i></i></div>
+    </div>
+    <p id="scanMsg" class="scan-msg">Houd de streepjescode binnen het kader…</p>
+  </section>
+
+  <!-- RESULTS -->
+  <section id="v-results" class="view" hidden>
+    <p id="resInfo" class="muted"></p>
+    <ul id="results" class="list"></ul>
+  </section>
+
+  <!-- ALBUM -->
+  <section id="v-album" class="view" hidden>
+    <div class="albumhero">
+      <div class="blur" id="blur"></div>
+      <img id="cover" alt="Hoes">
+      <h2 id="aTitle"></h2>
+      <p id="aArtist"></p>
+      <p id="aMeta"></p>
+    </div>
+    <button id="readAll" class="btn primary">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 6h16M4 11h16M4 16h10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      Alle songteksten lezen
+    </button>
+    <div id="tracks"></div>
+  </section>
+
+  <!-- LYRICS -->
+  <section id="v-lyrics" class="view" hidden>
+    <div id="lyricsBox"></div>
+    <nav class="pager">
+      <button id="prev" class="btn ghost"></button>
+      <button id="next" class="btn ghost"></button>
+    </nav>
+  </section>
+
+  <div id="status" class="status" role="status" hidden></div>
+</main>
+
+<script src="lib/zxing.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

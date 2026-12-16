@@ -1,0 +1,382 @@
+/* LP Songteksten — scan een LP, zie de songteksten.
+   Gegevens: MusicBrainz (albums & tracklijsten), Cover Art Archive (hoezen), LRCLIB (songteksten). */
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+
+/* ---------- status / laden ---------- */
+let stTimer;
+function toast(msg, ms = 3500){
+  const el = $('status'); el.textContent = msg; el.hidden = false;
+  clearTimeout(stTimer); stTimer = setTimeout(() => el.hidden = true, ms);
+}
+const spinner = () => '<div class="spinner" role="status" aria-label="Bezig met laden"></div>';
+
+/* ---------- netwerk ---------- */
+const MB = 'https://musicbrainz.org/ws/2/';
+let mbLast = 0;
+async function mb(path){
+  const wait = mbLast + 1100 - Date.now();          // MusicBrainz: max ~1 verzoek per seconde
+  if (wait > 0) await sleep(wait);
+  mbLast = Date.now();
+  const r = await fetch(MB + path + (path.includes('?') ? '&' : '?') + 'fmt=json');
+  if (r.status === 503) { await sleep(1500); return mb(path); }
+  if (!r.ok) throw new Error('MusicBrainz gaf fout ' + r.status);
+  return r.json();
+}
+const coverUrl = (id, size = 250) => `https://coverartarchive.org/release/${id}/front-${size}`;
+const luceneEsc = s => s.replace(/([+\-!(){}\[\]^"~*?:\\\/]|&&|\|\|)/g, '\\$1');
+
+/* ---------- views & navigatie ---------- */
+const views = ['home','scan','results','album','lyrics'];
+let depth = 0, pushing = false, replacing = false;
+function go(hash){ pushing = true; location.hash = hash; }
+function swap(hash){ replacing = true; location.replace(hash); }
+addEventListener('hashchange', () => {
+  if (pushing) depth++;
+  else if (!replacing) depth = Math.max(0, depth - 1);
+  pushing = replacing = false;
+  route();
+});
+$('back').onclick = () => depth > 0 ? history.back() : swap('#/');
+
+function show(name, title){
+  views.forEach(v => $('v-' + v).hidden = v !== name);
+  $('title').textContent = title || 'LP Songteksten';
+  $('back').hidden = name === 'home';
+  $('fontctl').hidden = name !== 'lyrics';
+  if (name !== 'scan') stopScan();
+  if (name === 'lyrics') keepAwake(); else releaseAwake();
+  scrollTo(0, 0);
+}
+
+async function route(){
+  const [, view, a, b] = (location.hash || '#/').split('/');
+  try {
+    if (!view) { renderHome(); return show('home'); }
+    if (view === 'scan') { show('scan', 'Scannen'); return startScan(); }
+    if (view === 'resultaten') { if (!lastResults) return location.replace('#/'); show('results', 'Kies je LP'); return renderResults(); }
+    if (view === 'album') { show('album', 'Album'); return await renderAlbum(a); }
+    if (view === 'tekst') { show('lyrics', 'Songtekst'); return await renderLyrics(a, +b); }
+    if (view === 'alles') { show('lyrics', 'Alle songteksten'); return await renderAll(a); }
+    location.replace('#/');
+  } catch (e) {
+    console.error(e);
+    toast(navigator.onLine === false ? 'Geen internetverbinding' : 'Er ging iets mis: ' + e.message, 5000);
+  }
+}
+
+/* ---------- home ---------- */
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  ['naam','catno','code'].forEach(n => $('f-' + n).hidden = n !== t.dataset.tab);
+  $('f-' + t.dataset.tab).querySelector('input').focus();
+});
+$('scanBtn').onclick = () => go('#/scan');
+
+function renderHome(){
+  const rec = store.get('recent', []);
+  $('recentWrap').hidden = !rec.length;
+  $('recent').innerHTML = rec.map(r => `
+    <button class="tile" data-id="${esc(r.id)}">
+      <img class="art" src="${coverUrl(r.id)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='icon.svg'">
+      <b>${esc(r.title)}</b><small>${esc(r.artist)}</small>
+    </button>`).join('');
+  $('recent').querySelectorAll('.tile').forEach(b => b.onclick = () => go('#/album/' + b.dataset.id));
+}
+function remember(rel){
+  const rec = store.get('recent', []).filter(r => r.id !== rel.id);
+  rec.unshift({ id: rel.id, title: rel.title, artist: artistName(rel['artist-credit']) });
+  store.set('recent', rec.slice(0, 12));
+}
+
+/* ---------- zoeken ---------- */
+let lastResults = null, lastInfo = '';
+async function search(query, info, autoOpen){
+  $('v-results').hidden = true;
+  toast('Zoeken…', 20000);
+  const data = await mb('release/?limit=40&query=' + encodeURIComponent(query));
+  $('status').hidden = true;
+  const rels = (data.releases || []).sort((x, y) => isVinyl(y) - isVinyl(x));
+  return { rels, info };
+}
+async function runSearch(queries, info, autoOpen){
+  try {
+    let rels = [];
+    for (const q of queries) { ({ rels } = await search(q, info)); if (rels.length) break; }
+    if (!rels.length) { toast('Niets gevonden. Probeer een andere zoekmethode.', 5000); return; }
+    lastResults = rels; lastInfo = info;
+    if (autoOpen && rels.length === 1) return go('#/album/' + rels[0].id);
+    go('#/resultaten');
+  } catch (e) { toast('Zoeken mislukt: ' + e.message, 5000); }
+}
+const isVinyl = r => (r.media || []).some(m => /vinyl/i.test(m.format || '')) ? 1 : 0;
+const artistName = ac => (ac || []).map(a => (a.name || a.artist?.name || '') + (a.joinphrase || '')).join('') || 'Onbekende artiest';
+
+$('f-naam').onsubmit = e => {
+  e.preventDefault();
+  const ar = $('q-artist').value.trim(), al = $('q-album').value.trim();
+  if (!ar && !al) return toast('Vul een artiest of album in');
+  const parts = [];
+  if (al) parts.push(`release:(${luceneEsc(al)})`);
+  if (ar) parts.push(`artist:(${luceneEsc(ar)})`);
+  runSearch([parts.join(' AND ')], [ar, al].filter(Boolean).join(' – '));
+};
+$('f-catno').onsubmit = e => {
+  e.preventDefault();
+  const c = $('q-catno').value.trim();
+  if (!c) return toast('Vul een catalogusnummer in');
+  const tight = c.replace(/[\s\-.]/g, '');
+  runSearch([`catno:"${luceneEsc(c)}"`, `catno:${luceneEsc(tight)}`], 'Catalogusnummer ' + c, true);
+};
+$('f-code').onsubmit = e => {
+  e.preventDefault();
+  const c = $('q-code').value.replace(/\D/g, '');
+  if (c.length < 8) return toast('Een streepjescode heeft 8 tot 13 cijfers');
+  searchBarcode(c);
+};
+function searchBarcode(code){
+  const alts = [code];
+  if (code.length === 13 && code[0] === '0') alts.push(code.slice(1));   // EAN-13 ↔ UPC-A
+  if (code.length === 12) alts.push('0' + code);
+  runSearch(alts.map(c => 'barcode:' + c), 'Streepjescode ' + code, true);
+}
+
+function renderResults(){
+  $('resInfo').textContent = `${lastResults.length} uitgave${lastResults.length === 1 ? '' : 's'} gevonden voor ${lastInfo}`;
+  $('results').innerHTML = lastResults.map(r => {
+    const fmt = [...new Set((r.media || []).map(m => m.format).filter(Boolean))].join(', ');
+    const cat = (r['label-info'] || []).map(l => l['catalog-number']).filter(Boolean)[0];
+    const meta = [r.date?.slice(0, 4), r.country, cat].filter(Boolean).join(' · ');
+    return `<li><button class="item" data-id="${esc(r.id)}">
+      <img class="art" src="${coverUrl(r.id)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='icon.svg'">
+      <span><b>${esc(r.title)}</b><small>${esc(artistName(r['artist-credit']))}</small><small>${esc(meta)}</small>
+        ${fmt ? `<span class="badge">${esc(fmt)}</span>` : ''}</span>
+      <svg class="chev" viewBox="0 0 24 24" width="20" height="20"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button></li>`;
+  }).join('');
+  $('results').querySelectorAll('.item').forEach(b => b.onclick = () => go('#/album/' + b.dataset.id));
+}
+
+/* ---------- scanner ---------- */
+let stream = null, zxReader = null, scanning = false;
+async function startScan(){
+  const video = $('video'); scanning = true;
+  $('scanMsg').textContent = 'Houd de streepjescode binnen het kader…';
+  const done = code => {
+    if (!scanning) return;
+    scanning = false;
+    navigator.vibrate?.(80);
+    stopScan();
+    history.replaceState(null, '', '#/');       // scanner niet in de terug-geschiedenis houden
+    depth = Math.max(0, depth - 1);
+    route();
+    searchBarcode(code);
+  };
+  try {
+    let native = false;
+    if ('BarcodeDetector' in window) {
+      const f = await BarcodeDetector.getSupportedFormats().catch(() => []);
+      native = f.includes('ean_13');
+    }
+    if (native) {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } } });
+      video.srcObject = stream; await video.play();
+      const det = new BarcodeDetector({ formats: ['ean_13','ean_8','upc_a','upc_e'] });
+      while (scanning) {
+        const codes = await det.detect(video).catch(() => []);
+        if (codes.length) return done(codes[0].rawValue);
+        await sleep(180);
+      }
+    } else {
+      const hints = new Map();
+      hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,
+        [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.UPC_E]);
+      hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      zxReader = new ZXing.BrowserMultiFormatReader(hints, 250);
+      await zxReader.decodeFromConstraints(
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } } }, video,
+        res => { if (res) done(res.getText()); });
+    }
+  } catch (e) {
+    console.error(e);
+    $('scanMsg').innerHTML = e.name === 'NotAllowedError'
+      ? 'Geen toegang tot de camera. Geef de app toestemming in de instellingen, of zoek op naam.'
+      : 'De camera kon niet starten (' + esc(e.message || e.name) + ').';
+  }
+}
+function stopScan(){
+  scanning = false;
+  try { zxReader?.reset(); } catch {}
+  zxReader = null;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  const v = $('video'); if (v.srcObject) v.srcObject = null;
+}
+
+/* ---------- album ---------- */
+const relCache = new Map();
+async function getRelease(id){
+  if (relCache.has(id)) return relCache.get(id);
+  const r = await mb(`release/${id}?inc=recordings+artist-credits+labels`);
+  const tracks = [];
+  const multi = (r.media || []).length > 1;
+  (r.media || []).forEach((m, mi) => (m.tracks || []).forEach(t => {
+    const letter = /^([A-Z])\d*$/i.exec(t.number || '')?.[1]?.toUpperCase();
+    tracks.push({
+      num: t.number || String(t.position),
+      title: t.title || t.recording?.title,
+      artist: artistName(t['artist-credit'] || r['artist-credit']),
+      length: t.length || t.recording?.length || 0,
+      group: letter ? 'Kant ' + letter : multi ? `${/vinyl/i.test(m.format||'') ? 'Plaat' : 'Schijf'} ${mi + 1}` : ''
+    });
+  }));
+  const rel = { id, raw: r, title: r.title, artist: artistName(r['artist-credit']), tracks,
+    meta: [r.date?.slice(0, 4), r['label-info']?.[0]?.label?.name].filter(Boolean).join(' · ') };
+  relCache.set(id, rel);
+  return rel;
+}
+const fmtLen = ms => ms ? `${Math.floor(ms / 60000)}:${String(Math.round(ms / 1000) % 60).padStart(2, '0')}` : '';
+
+async function renderAlbum(id){
+  $('tracks').innerHTML = spinner();
+  $('aTitle').textContent = ''; $('aArtist').textContent = ''; $('aMeta').textContent = '';
+  const cover = $('cover'); cover.className = 'art';
+  cover.onerror = () => { cover.onerror = null; cover.src = 'icon.svg'; $('blur').style.backgroundImage = ''; };
+  cover.src = coverUrl(id, 500);
+  $('blur').style.backgroundImage = `url("${coverUrl(id)}")`;
+  const rel = await getRelease(id);
+  remember(rel.raw);
+  $('title').textContent = rel.title;
+  $('aTitle').textContent = rel.title;
+  $('aArtist').textContent = rel.artist;
+  $('aMeta').textContent = rel.meta;
+  let html = '', grp;
+  rel.tracks.forEach((t, i) => {
+    if (i === 0 || t.group !== grp) {
+      if (i) html += '</div>';
+      grp = t.group;
+      html += `<div class="side">${esc(grp || 'Nummers')}</div><div class="tcard">`;
+    }
+    html += `<button class="track" data-i="${i}"><span class="n">${esc(t.num)}</span><span class="t">${esc(t.title)}</span><span class="d">${fmtLen(t.length)}</span></button>`;
+  });
+  if (html) html += '</div>';
+  $('tracks').innerHTML = html || '<p class="note">Deze uitgave heeft geen tracklijst in MusicBrainz. Kies een andere uitgave of zoek op naam.</p>';
+  $('tracks').querySelectorAll('.track').forEach(b => b.onclick = () => go(`#/tekst/${id}/${b.dataset.i}`));
+  $('readAll').onclick = () => go('#/alles/' + id);
+  // alvast de eerste teksten ophalen
+  rel.tracks.slice(0, 3).forEach(t => getLyrics(t, rel).catch(() => {}));
+}
+
+/* ---------- songteksten ---------- */
+const LR = 'https://lrclib.net/api/';
+const lyrCache = new Map();
+const clean = s => s.replace(/\s*[\(\[][^)\]]*[\)\]]/g, '').replace(/\s+-\s+.*$/, '').trim();
+
+async function lrGet(params){
+  const r = await fetch(LR + 'get?' + new URLSearchParams(params));
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('LRCLIB gaf fout ' + r.status);
+  return r.json();
+}
+async function lrSearch(params){
+  const r = await fetch(LR + 'search?' + new URLSearchParams(params));
+  if (!r.ok) return [];
+  return r.json();
+}
+function pick(list, sec){
+  const ok = list.filter(x => x.plainLyrics || x.instrumental);
+  if (!ok.length) return null;
+  if (sec) ok.sort((a, b) => Math.abs(a.duration - sec) - Math.abs(b.duration - sec));
+  return ok[0];
+}
+function getLyrics(t, rel){
+  const key = t.artist + '|' + t.title;
+  if (!lyrCache.has(key)) lyrCache.set(key, (async () => {
+    const sec = Math.round(t.length / 1000);
+    const firstArtist = t.artist.split(/\s+(?:&|feat\.?|ft\.?|and|en|with|x)\s+|,\s*/i)[0];
+    let hit = null;
+    if (sec) hit = await lrGet({ artist_name: t.artist, track_name: t.title, album_name: rel.title, duration: sec });
+    if (!hit?.plainLyrics && !hit?.instrumental) hit = pick(await lrSearch({ track_name: t.title, artist_name: t.artist }), sec);
+    if (!hit && clean(t.title) !== t.title) hit = pick(await lrSearch({ track_name: clean(t.title), artist_name: firstArtist }), sec);
+    if (!hit && firstArtist !== t.artist) hit = pick(await lrSearch({ track_name: t.title, artist_name: firstArtist }), sec);
+    if (!hit) hit = pick(await lrSearch({ q: clean(t.title) + ' ' + firstArtist }), sec);
+    return hit;
+  })().catch(e => { lyrCache.delete(key); throw e; }));
+  return lyrCache.get(key);
+}
+function songHtml(t, hit){
+  const q = encodeURIComponent(`${t.artist} ${t.title} songtekst`);
+  const body = !hit
+    ? `<p class="note">Voor dit nummer is geen songtekst gevonden. <a href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">Zoek op internet</a></p>`
+    : hit.instrumental && !hit.plainLyrics
+      ? `<p class="note">Dit is een instrumentaal nummer, zonder tekst.</p>`
+      : `<p class="lyr">${esc(hit.plainLyrics)}</p>`;
+  return songHead(t) + body;
+}
+let curRelId = '';
+const songHead = t => `<div class="songhead"><img class="art" src="${coverUrl(curRelId)}" alt="" onerror="this.onerror=null;this.src='icon.svg'"><div><h2>${esc(t.title)}</h2><p>${esc(t.num)} · ${esc(t.artist)}</p></div></div>`;
+
+async function renderLyrics(id, i){
+  const box = $('lyricsBox'); box.innerHTML = spinner();
+  $('v-lyrics').querySelector('.pager').hidden = false;
+  const rel = await getRelease(id);
+  curRelId = id;
+  const t = rel.tracks[i];
+  if (!t) return location.replace('#/album/' + id);
+  $('title').textContent = rel.title;
+  const nav = (btn, j, word) => {
+    const n = rel.tracks[j];
+    btn.innerHTML = n ? `<small>${word}</small><span>${esc(n.title)}</span>` : '';
+    btn.disabled = !n;
+    btn.style.visibility = rel.tracks[j] ? 'visible' : 'hidden';
+    btn.onclick = () => swap(`#/tekst/${id}/${j}`);   // bladeren vervangt, zodat 'terug' naar het album gaat
+  };
+  nav($('prev'), i - 1, '‹ Vorige'); nav($('next'), i + 1, 'Volgende ›');
+  let hit; try { hit = await getLyrics(t, rel); }
+  catch (e) { box.innerHTML = songHead(t) + `<p class="note">De songtekst kon niet geladen worden (${esc(e.message)}). Controleer de internetverbinding.</p>`; return; }
+  if (location.hash !== `#/tekst/${id}/${i}`) return;
+  box.innerHTML = songHtml(t, hit);
+  if (rel.tracks[i + 1]) getLyrics(rel.tracks[i + 1], rel).catch(() => {});
+}
+
+async function renderAll(id){
+  const box = $('lyricsBox');
+  $('v-lyrics').querySelector('.pager').hidden = true;
+  box.innerHTML = spinner();
+  const rel = await getRelease(id);
+  curRelId = id;
+  $('title').textContent = rel.title;
+  box.innerHTML = rel.tracks.map((t, i) => `<div class="song" id="s${i}">${songHead(t)}${spinner()}</div>`).join('');
+  const here = location.hash;
+  for (let i = 0; i < rel.tracks.length; i++) {
+    if (location.hash !== here) return;
+    const t = rel.tracks[i], el = $('s' + i);
+    try { el.innerHTML = songHtml(t, await getLyrics(t, rel)); }
+    catch (e) { el.innerHTML = songHead(t) + `<p class="note">Niet geladen (${esc(e.message)}).</p>`; }
+  }
+}
+
+/* ---------- lettergrootte ---------- */
+let fs = store.get('fontSize', 19);
+const applyFs = () => document.documentElement.style.setProperty('--fs', fs + 'px');
+applyFs();
+$('fsUp').onclick = () => { fs = Math.min(34, fs + 2); applyFs(); store.set('fontSize', fs); };
+$('fsDown').onclick = () => { fs = Math.max(14, fs - 2); applyFs(); store.set('fontSize', fs); };
+
+/* ---------- scherm aan houden tijdens het lezen ---------- */
+let lock = null, wantLock = false;
+async function keepAwake(){ wantLock = true; try { lock ??= await navigator.wakeLock?.request('screen'); lock?.addEventListener('release', () => lock = null); } catch {} }
+function releaseAwake(){ wantLock = false; lock?.release().catch(() => {}); lock = null; }
+document.addEventListener('visibilitychange', () => { 
+  if (document.visibilityState === 'hidden') return stopScan();
+  if (wantLock) keepAwake();
+  if (location.hash === '#/scan' && !scanning) startScan();
+});
+
+route();
+}
