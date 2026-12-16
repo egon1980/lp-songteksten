@@ -64,6 +64,11 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Versienummer aan bestanden hangen (zodat browsers altijd de nieuwste versie laden)
+        run: |
+          V=${GITHUB_SHA::8}
+          sed -i -E "s#(href=\"style\.css)\"#\1?v=$V\"#; s#(src=\"app\.js)\"#\1?v=$V\"#" web/index.html
+          grep -E "style.css|app.js" web/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
