@@ -22,6 +22,9 @@
     <svg viewBox="0 0 24 24" width="24" height="24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </button>
   <h1 id="title">LP Songteksten</h1>
+  <button id="settingsBtn" class="icon-btn" aria-label="Instellingen">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
   <div id="fontctl" hidden>
     <button class="icon-btn small" id="fsDown" aria-label="Kleinere letters">A<sup>−</sup></button>
     <button class="icon-btn" id="fsUp" aria-label="Grotere letters">A<sup>+</sup></button>
@@ -101,6 +104,7 @@
       <div id="ocrProg" class="ocrprog" hidden><div class="spinner"></div><p id="ocrMsg">Tekst lezen…</p><div class="bar"><i id="ocrBar"></i></div></div>
     </div>
     <p id="photoMsg" class="scan-msg">Fotografeer de voorkant van de hoes, of het label in het midden van de plaat. Zorg dat de naam en titel goed leesbaar zijn.</p>
+    <p id="aiTip" class="hint center-tip" hidden>Tip: zet <a href="#/instellingen">AI-herkenning</a> aan, dan worden ook hoezen zonder leesbare tekst herkend.</p>
     <div class="photo-actions">
       <label class="btn ghost file">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 16l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
@@ -110,6 +114,29 @@
       <input type="file" id="pcam" accept="image/*" capture="environment" hidden>
       <button id="shutter" class="shutter" aria-label="Foto maken"></button>
       <span class="spacer"></span>
+    </div>
+  </section>
+
+  <!-- INSTELLINGEN -->
+  <section id="v-settings" class="view" hidden>
+    <div class="card">
+      <h3 class="card-title">Hoes herkennen met AI</h3>
+      <p class="muted small">Met een eigen AI-sleutel herkent de app een hoes aan het <b>plaatje</b>, ook als er geen leesbare tekst op staat (zoals het ABBA-logo). Zonder sleutel leest de app alleen de tekst op de hoes.</p>
+      <p id="keyState" class="keystate"></p>
+      <form id="keyForm" class="pane">
+        <label><span>Anthropic API-sleutel</span><input id="q-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
+        <button class="btn secondary">Opslaan en testen</button>
+        <button type="button" id="keyDel" class="btn ghost">Sleutel verwijderen</button>
+      </form>
+      <details class="howto">
+        <summary>Hoe kom ik aan een sleutel?</summary>
+        <ol>
+          <li>Ga op een computer naar <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> en maak een account.</li>
+          <li>Laad bij <i>Billing</i> een klein tegoed op. Eén foto herkennen kost minder dan een tiende cent.</li>
+          <li>Maak bij <i>API Keys</i> een nieuwe sleutel en plak die hierboven.</li>
+        </ol>
+        <p class="muted small">De sleutel wordt alleen op dit toestel bewaard en gaat rechtstreeks naar Anthropic. Stel in de console gerust een maandlimiet in.</p>
+      </details>
     </div>
   </section>
 

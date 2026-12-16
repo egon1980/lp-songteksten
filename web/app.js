@@ -43,7 +43,7 @@ window.artErr = img => {
 const luceneEsc = s => s.replace(/([+\-!(){}\[\]^"~*?:\\\/]|&&|\|\|)/g, '\\$1');
 
 /* ---------- views & navigatie ---------- */
-const views = ['home','scan','photo','results','album','lyrics'];
+const views = ['home','scan','photo','settings','results','album','lyrics'];
 let depth = 0, pushing = false, replacing = false;
 function go(hash){ pushing = true; location.hash = hash; }
 function swap(hash){ replacing = true; location.replace(hash); }
@@ -59,6 +59,7 @@ function show(name, title){
   views.forEach(v => $('v-' + v).hidden = v !== name);
   $('title').textContent = title || 'LP Songteksten';
   $('back').hidden = name === 'home';
+  $('settingsBtn').hidden = name !== 'home';
   $('fontctl').hidden = name !== 'lyrics';
   if (name !== 'scan') stopScan();
   if (name !== 'photo') stopPhoto();
@@ -72,6 +73,7 @@ async function route(){
     if (!view) { renderHome(); return show('home'); }
     if (view === 'scan') { show('scan', 'Streepjescode scannen'); return startScan(); }
     if (view === 'foto') { show('photo', 'Foto van de hoes'); return startPhoto(); }
+    if (view === 'instellingen') { show('settings', 'Instellingen'); return renderSettings(); }
     if (view === 'resultaten') { if (!lastResults) return location.replace('#/'); show('results', lastMode === 'rg' ? 'Kies de hoes' : 'Kies je LP'); return renderResults(); }
     if (view === 'album') { show('album', 'Album'); return await renderAlbum(a); }
     if (view === 'tekst') { show('lyrics', 'Songtekst'); return await renderLyrics(a, +b); }
@@ -91,6 +93,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
 });
 $('scanBtn').onclick = () => go('#/scan');
 $('photoBtn').onclick = () => go('#/foto');
+$('settingsBtn').onclick = () => go('#/instellingen');
 
 function renderHome(){
   const rec = store.get('recent', []);
@@ -185,6 +188,7 @@ const abs = p => new URL(p, location.href).href;
 // iPhone/iPad: de gewone camera-app gebruiken (scherpe foto in volle resolutie) in plaats van het live beeld.
 const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function startPhoto(){
+  $('aiTip').hidden = !!aiKey();
   $('pshot').hidden = true; $('pvideo').hidden = IOS; $('pios').hidden = !IOS; $('ocrProg').hidden = true; $('shutter').disabled = false;
   if (IOS) {
     $('photoMsg').textContent = 'Fotografeer de voorkant van de hoes, of het label in het midden van de plaat. Ga recht ervoor staan en zorg dat de naam en titel scherp en goed leesbaar zijn.';
@@ -246,6 +250,24 @@ async function readImage(src, w, h){
   $('ocrMsg').textContent = ocrWorker ? 'Tekst op de hoes lezen…' : 'Tekstherkenning laden…';
   $('shutter').disabled = true;
   try {
+    if (aiKey()) {
+      $('ocrMsg').textContent = 'Hoes herkennen met AI…'; $('ocrBar').style.width = '60%';
+      try {
+        const hit = await aiIdentify(src, w, h);
+        if (hit) {
+          const label = [hit.artist, hit.album].filter(Boolean).join(' – ');
+          toast('Herkend: ' + label, 4000);
+          const rgs = await albumSearch(hit.artist, hit.album);
+          stopPhoto();
+          history.replaceState(null, '', '#/'); depth = Math.max(0, depth - 1); route();
+          lastResults = rgs; lastInfo = label; lastMode = 'rg';
+          return go('#/resultaten');
+        }
+        toast('De AI herkende de hoes niet, nu de tekst lezen…', 4000);
+      } catch (e) {
+        toast('AI-herkenning lukte niet (' + e.message + '), nu de tekst lezen…', 5000);
+      }
+    }
     const worker = await getOcr();
     // Drie leesrondes, daarna de zekerste woorden samenvoegen:
     //  PSM 11 = losse tekst overal op de hoes, PSM 3 = gewone tekstblokken, en omgekeerd voor lichte letters op donker.
@@ -304,6 +326,74 @@ $('pfile').onchange = $('pcam').onchange = e => {
   const f = e.target.files?.[0]; e.target.value = '';
   if (f) openImage(f);
 };
+
+/* ---------- hoes herkennen met AI (eigen sleutel, alleen op dit toestel) ---------- */
+const aiKey = () => store.get('aiKey', '');
+function renderSettings(msg, cls){
+  const st = $('keyState');
+  st.className = 'keystate ' + (cls || (aiKey() ? 'ok' : ''));
+  st.textContent = msg || (aiKey() ? '✓ AI-herkenning staat aan' : 'AI-herkenning staat uit (geen sleutel)');
+  $('q-key').value = '';
+  $('keyDel').hidden = !aiKey();
+}
+async function aiCall(key, content, maxTokens = 300){
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+               'anthropic-dangerous-direct-browser-access': 'true' },
+    body: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: maxTokens, messages: [{ role: 'user', content }] })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const m = j.error?.message || ('fout ' + r.status);
+    throw new Error(r.status === 401 ? 'de sleutel is ongeldig' : r.status === 402 || /credit|balance/i.test(m) ? 'het tegoed is op' : m);
+  }
+  return (j.content || []).map(c => c.text || '').join('');
+}
+$('keyForm').onsubmit = async e => {
+  e.preventDefault();
+  const k = $('q-key').value.trim();
+  if (!k) return renderSettings('Plak eerst een sleutel', 'bad');
+  renderSettings('Sleutel testen…');
+  try { await aiCall(k, 'Reply with OK', 5); store.set('aiKey', k); renderSettings('✓ Sleutel werkt. AI-herkenning staat aan.', 'ok'); }
+  catch (err) { renderSettings('Sleutel werkt niet: ' + err.message, 'bad'); }
+};
+$('keyDel').onclick = () => { store.set('aiKey', ''); renderSettings('Sleutel verwijderd'); };
+
+function toJpeg(src, w, h, max = 1280){
+  const k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .85).split(',')[1];
+}
+async function aiIdentify(src, w, h){
+  const txt = await aiCall(aiKey(), [
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: toJpeg(src, w, h) } },
+    { type: 'text', text: 'This is a photo of a vinyl record sleeve, or the label in the middle of a record. Identify the release. ' +
+      'Use the cover art, logos and any text. Reply with ONLY a JSON object, no other text: ' +
+      '{"artist": "...", "album": "...", "sure": true|false}. Use the original artist and album title as released. ' +
+      'If you cannot tell at all, reply {"artist": "", "album": "", "sure": false}.' }
+  ]);
+  const m = txt.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { const o = JSON.parse(m[0]); return o.album || o.artist ? o : null; } catch { return null; }
+}
+// zoek albums bij een bekende artiest + titel (van de AI)
+async function albumSearch(artist, album){
+  const tries = [];
+  if (artist && album) {
+    tries.push(`releasegroup:"${luceneEsc(album)}" AND artist:"${luceneEsc(artist)}"`);
+    tries.push(`releasegroup:(${luceneEsc(album)}) AND artist:(${luceneEsc(artist)})`);
+  }
+  if (album) tries.push(`releasegroup:"${luceneEsc(album)}"`);
+  if (artist) tries.push(`artist:"${luceneEsc(artist)}" AND primarytype:album`);
+  for (const q of tries) {
+    const d = await mb('release-group/?limit=24&query=' + encodeURIComponent(q));
+    const rgs = d['release-groups'] || [];
+    if (rgs.length) return rgs;
+  }
+  return [];
+}
 
 /* zoeken op losse woorden: albums (release-groups) waarvan titel of artiest overeenkomt */
 async function coverSearch(text){
